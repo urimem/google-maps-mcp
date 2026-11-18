@@ -28,6 +28,7 @@ Do NOT use these tools for: general geography trivia Claude already knows (capit
 | "what are the reviews of the first one?" | `get_place_details` | Need reviews + amenities for a specific place |
 | "cafes within 500m of the Eiffel Tower" | `geocode` → `search_nearby` | No coordinates yet, need to geocode first |
 | "cafes within 500m of 48.858,2.294" | `search_nearby` | Already have coordinates |
+| "closest pharmacy to 48.858,2.294" | `search_nearby(rank="distance")` | Nearest first, not most popular |
 | "how do I walk from A to B?" | `get_directions` | Origin + destination + mode |
 | "what are the coordinates of X?" | `geocode` | Address/landmark → lat/lng |
 | "what's at 37.8199, -122.4783?" | `reverse_geocode` | Coordinates → address |
@@ -43,8 +44,9 @@ Rich details for a known place. Input: `place_id` (str, required — get this fr
 Returns: everything from search_places plus top 5 reviews, amenities (delivery, dine_in, takeout, outdoor_seating, reservable, live_music), editorial_summary.
 
 ### search_nearby
-Radius search around coordinates. Input: `latitude` (float), `longitude` (float), `radius_meters` (int, default 1000, max 50000), `place_type` (str optional — "restaurant", "cafe", "bar", "hotel", "gas_station", "pharmacy", etc.), `max_results` (int).
+Radius search around coordinates. Input: `latitude` (float), `longitude` (float), `radius_meters` (int, default 1000, max 50000), `place_type` (str optional — "restaurant", "cafe", "bar", "hotel", "gas_station", "pharmacy", etc.), `max_results` (int), `rank` (str optional — "popularity" default, or "distance" for nearest first).
 Returns: center, radius_meters, place_type, places[] with same fields as search_places.
+Use `rank="distance"` for "closest X" / "nearest X" questions — the default popularity ranking can leave the nearest place out of the at most 20 results.
 
 ### get_directions
 Step-by-step route. Input: `origin` (str — address, landmark, or "lat,lng"), `destination` (str, same), `mode` (str — "driving" default, "walking", "bicycling", "transit").

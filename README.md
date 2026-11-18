@@ -140,8 +140,16 @@ Find places within a radius of specific GPS coordinates. Use after `geocode` giv
 - "find cafes within 500 meters of these coordinates"
 - "what hotels are within 2 km of the Eiffel Tower?"
 - "show me gas stations within 5 km of 37.7955, -122.3937"
+- "what's the closest pharmacy to 41.9028, 12.4964?"
 
-**Parameters:** `latitude`, `longitude`, `radius_meters` (max 50,000), `place_type` (optional — `restaurant`, `cafe`, `bar`, `hotel`, `gas_station`, `pharmacy`, `hospital`, etc.), `max_results`.
+**Parameters:** `latitude`, `longitude`, `radius_meters` (max 50,000), `place_type` (optional — `restaurant`, `cafe`, `bar`, `hotel`, `gas_station`, `pharmacy`, `hospital`, etc.), `max_results`, `rank` (optional — see below).
+
+**Ranking (`rank`):**
+
+| Value | Order |
+|---|---|
+| `popularity` (default) | Google's popularity ranking — same as before `rank` existed |
+| `distance` | Nearest first (straight line). Use for "closest X" — with `popularity`, the nearest place can be missing from the at most 20 results |
 
 **Returns:** `center`, `radius_meters`, `place_type`, `total_results`, `places[]` with the same fields as `search_places`.
 

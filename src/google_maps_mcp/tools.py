@@ -79,13 +79,14 @@ class GoogleMapsTools:
         longitude: float,
         radius_meters: int = 1000,
         place_type: str = None,
-        max_results: int = 10
+        max_results: int = 10,
+        rank: str = "popularity",
     ) -> dict:
         """Search for places near specific coordinates.
-        
+
         Use this when you have GPS coordinates and want to find places nearby.
         Great for "find restaurants near me" type queries.
-        
+
         Args:
             latitude: Latitude of the center point (e.g., 42.4531)
             longitude: Longitude of the center point (e.g., 18.5375)
@@ -93,15 +94,22 @@ class GoogleMapsTools:
             place_type: Optional type filter like "restaurant", "cafe", "hotel",
                        "gas_station", "pharmacy", "hospital", etc.
             max_results: Number of results to return (1-20). Default 10.
-        
+            rank: How to order results.
+                  - "popularity" (default): Google's popularity ranking.
+                  - "distance": nearest places first (straight line). Use for
+                    "closest X" queries; with popularity the nearest place can
+                    be missing from the at most 20 results.
+
         Returns:
             Dictionary with center point, radius, and list of nearby places.
-        
+
         Example:
             search_nearby(42.4531, 18.5375, radius_meters=500, place_type="cafe")
+            search_nearby(42.4531, 18.5375, place_type="pharmacy", rank="distance")
         """
         return await self.client.search_nearby(
-            latitude, longitude, radius_meters, place_type, max_results
+            latitude, longitude, radius_meters, place_type, max_results,
+            rank=rank,
         )
     
     async def get_directions(

@@ -8,6 +8,13 @@ import httpx
 
 _PLACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
+# search_nearby `rank` values -> Nearby Search `rankPreference`.
+# None means "send no rankPreference" (Google's default: popularity).
+RANK_PREFERENCES = {
+    "popularity": None,
+    "distance": "DISTANCE",
+}
+
 
 class GoogleMapsClient:
     """Client for Google Places API (New)."""
@@ -235,20 +242,29 @@ class GoogleMapsClient:
         longitude: float,
         radius_meters: int = 1000,
         place_type: str = None,
-        max_results: int = 10
+        max_results: int = 10,
+        rank: str = "popularity",
     ) -> dict:
         """Search for places near specific coordinates.
-        
+
         Args:
             latitude: Latitude of the center point
             longitude: Longitude of the center point
             radius_meters: Search radius in meters (max 50000). Default 1000.
             place_type: Type of place to search for (e.g., "restaurant", "cafe", "hotel")
             max_results: Number of results to return (1-20). Default 10.
-        
+            rank: Result order. "popularity" (default, Google's ranking) or
+                  "distance" (nearest first).
+
         Returns:
             Dictionary with query info and places list.
         """
+        if rank not in RANK_PREFERENCES:
+            raise ValueError(
+                f"Invalid rank: {rank!r}. Expected one of: "
+                f"{', '.join(RANK_PREFERENCES)}."
+            )
+
         url = "https://places.googleapis.com/v1/places:searchNearby"
         max_results = min(max_results, 20)
         radius_meters = min(radius_meters, 50000)
@@ -292,7 +308,11 @@ class GoogleMapsClient:
         
         if place_type:
             body["includedTypes"] = [place_type]
-        
+
+        rank_preference = RANK_PREFERENCES[rank]
+        if rank_preference:
+            body["rankPreference"] = rank_preference
+
         try:
             response = await self.client.post(url, headers=headers, json=body)
             response.raise_for_status()
