@@ -81,6 +81,8 @@ class GoogleMapsTools:
         place_type: str = None,
         max_results: int = 10,
         rank: str = "popularity",
+        travel_mode: str = "driving",
+        traffic: str = "aware",
     ) -> dict:
         """Search for places near specific coordinates.
 
@@ -99,6 +101,19 @@ class GoogleMapsTools:
                   - "distance": nearest places first (straight line). Use for
                     "closest X" queries; with popularity the nearest place can
                     be missing from the at most 20 results.
+                  - "travel_time": the nearest places, each with live travel
+                    time from the center, fastest first. Adds per place
+                    travel_minutes, road_km, directions_url and distance_km
+                    (straight line), plus top-level sorted_by and travel.
+                    If Google can't compute travel times, results are sorted
+                    by distance_km and travel.available is false.
+            travel_mode: Only used with rank="travel_time", ignored otherwise.
+                  "driving" (default), "walking", "bicycling" or
+                  "two_wheeler". "transit" is not supported.
+            traffic: Only used with rank="travel_time" and travel_mode
+                  "driving" or "two_wheeler", ignored otherwise.
+                  "aware" (default, live traffic), "optimal" (more accurate,
+                  slower) or "off".
 
         Returns:
             Dictionary with center point, radius, and list of nearby places.
@@ -106,10 +121,12 @@ class GoogleMapsTools:
         Example:
             search_nearby(42.4531, 18.5375, radius_meters=500, place_type="cafe")
             search_nearby(42.4531, 18.5375, place_type="pharmacy", rank="distance")
+            search_nearby(41.9028, 12.4964, radius_meters=5000,
+                          place_type="hospital", rank="travel_time")
         """
         return await self.client.search_nearby(
             latitude, longitude, radius_meters, place_type, max_results,
-            rank=rank,
+            rank=rank, travel_mode=travel_mode, traffic=traffic,
         )
     
     async def get_directions(

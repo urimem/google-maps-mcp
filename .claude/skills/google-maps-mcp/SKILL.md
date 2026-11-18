@@ -29,6 +29,7 @@ Do NOT use these tools for: general geography trivia Claude already knows (capit
 | "cafes within 500m of the Eiffel Tower" | `geocode` → `search_nearby` | No coordinates yet, need to geocode first |
 | "cafes within 500m of 48.858,2.294" | `search_nearby` | Already have coordinates |
 | "closest pharmacy to 48.858,2.294" | `search_nearby(rank="distance")` | Nearest first, not most popular |
+| "which hospital can I drive to fastest?" | `search_nearby(rank="travel_time")` | Live-traffic travel time to each place in one call |
 | "how do I walk from A to B?" | `get_directions` | Origin + destination + mode |
 | "what are the coordinates of X?" | `geocode` | Address/landmark → lat/lng |
 | "what's at 37.8199, -122.4783?" | `reverse_geocode` | Coordinates → address |
@@ -44,9 +45,11 @@ Rich details for a known place. Input: `place_id` (str, required — get this fr
 Returns: everything from search_places plus top 5 reviews, amenities (delivery, dine_in, takeout, outdoor_seating, reservable, live_music), editorial_summary.
 
 ### search_nearby
-Radius search around coordinates. Input: `latitude` (float), `longitude` (float), `radius_meters` (int, default 1000, max 50000), `place_type` (str optional — "restaurant", "cafe", "bar", "hotel", "gas_station", "pharmacy", etc.), `max_results` (int), `rank` (str optional — "popularity" default, or "distance" for nearest first).
+Radius search around coordinates. Input: `latitude` (float), `longitude` (float), `radius_meters` (int, default 1000, max 50000), `place_type` (str optional — "restaurant", "cafe", "bar", "hotel", "gas_station", "pharmacy", etc.), `max_results` (int), `rank` (str optional — "popularity" default, "distance" for nearest first, or "travel_time" for nearest places with travel time, fastest first), `travel_mode` ("driving" default, "walking", "bicycling", "two_wheeler"; no "transit") and `traffic` ("aware" default, "optimal", "off") — the last two only apply with `rank="travel_time"` and are ignored otherwise.
 Returns: center, radius_meters, place_type, places[] with same fields as search_places.
-Use `rank="distance"` for "closest X" / "nearest X" questions — the default popularity ranking can leave the nearest place out of the at most 20 results.
+With `rank="travel_time"`, each place also has `travel_minutes`, `road_km`, `directions_url`, `distance_km` (straight line); the response adds `sorted_by` and `travel` {mode, traffic, available, missing, error}.
+Use `rank="distance"` for "closest X" / "nearest X" questions — the default popularity ranking can leave the nearest place out of the at most 20 results. Use `rank="travel_time"` when the user cares how long it takes to get there ("fastest to reach", "how far by car", urgent needs like a hospital or pharmacy) — one call instead of a `get_directions` call per place.
+If `travel.available` is false, travel times couldn't be computed: results are sorted by straight-line `distance_km` — say so rather than inventing times.
 
 ### get_directions
 Step-by-step route. Input: `origin` (str — address, landmark, or "lat,lng"), `destination` (str, same), `mode` (str — "driving" default, "walking", "bicycling", "transit").

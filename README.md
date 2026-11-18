@@ -150,8 +150,20 @@ Find places within a radius of specific GPS coordinates. Use after `geocode` giv
 |---|---|
 | `popularity` (default) | Google's popularity ranking — same as before `rank` existed |
 | `distance` | Nearest first (straight line). Use for "closest X" — with `popularity`, the nearest place can be missing from the at most 20 results |
+| `travel_time` | The nearest places, each with **live-traffic travel time and road distance** from the center, fastest first — all in the same Nearby Search call |
+
+`rank="travel_time"` also accepts `travel_mode` (`driving` default, `walking`, `bicycling`, `two_wheeler`; no `transit`) and `traffic` (`aware` default, `optimal`, `off`; driving and two-wheeler only). Both are ignored for other `rank` values. Under the hood it asks Google for the nearest places (`rankPreference: DISTANCE`) with [routing summaries](https://developers.google.com/maps/documentation/places/web-service/routing-summary), then re-sorts them by travel time.
 
 **Returns:** `center`, `radius_meters`, `place_type`, `total_results`, `places[]` with the same fields as `search_places`.
+
+With `rank="travel_time"`, each place also has `travel_minutes`, `road_km`, `directions_url` (Google Maps directions from the center) and `distance_km` (straight line), and the response adds:
+
+```json
+"sorted_by": "travel_time",
+"travel": {"mode": "DRIVE", "traffic": "TRAFFIC_AWARE", "available": true, "missing": 0, "error": null}
+```
+
+Places without a travel time come last, nearest first. If Google returns no travel times at all — or rejects the routing request with HTTP 400, in which case the search is retried once without routing — places are sorted by `distance_km`, `sorted_by` is `"distance"`, `travel.available` is `false` and `travel.error` holds Google's error text.
 
 ### `get_directions`
 
@@ -322,7 +334,7 @@ uv run python run.py
 ## Roadmap
 
 - **Places API v2 fields** — exploiting newer review/media fields as Google rolls them out
-- **Traffic-aware ETA tool** — dedicated tool for real-time travel time with traffic
+- ~~**Traffic-aware ETA tool**~~ — shipped as `search_nearby(rank="travel_time")`: live-traffic travel time to each nearby place
 - **Place photos** — tool to fetch `PlacePhoto` URLs for UI rendering
 - **Static maps rendering** — optional tool to return a static map image for a place or route
 - **Autocomplete suggestions** — for building typeahead UX on top of the MCP server
