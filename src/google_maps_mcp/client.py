@@ -33,8 +33,20 @@ TRAFFIC = {
     "optimal": "TRAFFIC_AWARE_OPTIMAL",
     "off": "TRAFFIC_UNAWARE",
 }
-# routingPreference is only accepted for these modes.
+# routingPreference is only sent for these modes (it is meaningless for
+# WALK / BICYCLE; older Google behaviour rejected it there).
 TRAFFIC_MODES = {"DRIVE", "TWO_WHEELER"}
+
+# A routed leg of "0s" for a place farther than this (straight line) is not a
+# real travel time: Google snapped origin and destination to the same road
+# point (seen in car-free Zermatt, driving, places 80-460 m away). Below it,
+# the place is effectively at the origin and 0 is genuine.
+ZERO_ROUTE_MAX_KM = 0.05
+
+# search_places with an origin: soft-bias results to a circle around it
+# (Google's maximum bias radius). Ignored by Google when the query names a
+# place itself ("pharmacy in Lyon").
+ORIGIN_BIAS_RADIUS_M = 50000.0
 
 
 def _parse_seconds(value) -> Optional[float]:
@@ -47,17 +59,22 @@ def _parse_seconds(value) -> Optional[float]:
         return None
 
 
-def _travel_info(summary: Optional[dict]) -> dict:
+def _travel_info(summary: Optional[dict], distance_km: Optional[float] = None) -> dict:
     """Extract travel time, road distance and directions link from a RoutingSummary.
 
-    Any missing piece becomes None rather than an error.
+    Any missing piece becomes None rather than an error. `distance_km` is the
+    straight-line distance to the place, used to reject bogus zero routes.
     """
     summary = summary or {}
     legs = summary.get("legs") or []
     leg = legs[0] if legs else {}
     seconds = _parse_seconds(leg.get("duration"))
     meters = leg.get("distanceMeters")
-    if meters is None and seconds is not None:
+    if seconds == 0 and distance_km is not None and distance_km > ZERO_ROUTE_MAX_KM:
+        # Zero-length route to a place that is not at the origin: no usable
+        # travel time (see ZERO_ROUTE_MAX_KM).
+        seconds = meters = None
+    elif meters is None and seconds is not None:
         # proto3 JSON omits zero-valued ints: a routed leg without
         # distanceMeters is 0 m (place at the origin), not unknown.
         meters = 0
@@ -65,6 +82,66 @@ def _travel_info(summary: Optional[dict]) -> dict:
         "travel_minutes": round(seconds / 60, 1) if seconds is not None else None,
         "road_km": round(meters / 1000, 2) if isinstance(meters, (int, float)) else None,
         "directions_url": summary.get("directionsUri"),
+    }
+
+
+def _routing_parameters(latitude, longitude, travel_mode: str, traffic: str) -> dict:
+    """Validate travel_mode / traffic and build Places API routingParameters."""
+    if travel_mode == "transit":
+        raise ValueError(
+            "travel_mode='transit' is not supported: Google Places "
+            "routing summaries have no transit mode. Use "
+            f"{', '.join(TRAVEL_MODES)}, or get_directions for transit."
+        )
+    if travel_mode not in TRAVEL_MODES:
+        raise ValueError(
+            f"Invalid travel_mode: {travel_mode!r}. Expected one of: "
+            f"{', '.join(TRAVEL_MODES)}."
+        )
+    if traffic not in TRAFFIC:
+        raise ValueError(
+            f"Invalid traffic: {traffic!r}. Expected one of: "
+            f"{', '.join(TRAFFIC)}."
+        )
+    mode = TRAVEL_MODES[travel_mode]
+    routing = {
+        "origin": {"latitude": latitude, "longitude": longitude},
+        "travelMode": mode,
+    }
+    if mode in TRAFFIC_MODES:
+        routing["routingPreference"] = TRAFFIC[traffic]
+    return routing
+
+
+def _attach_travel(
+    places: list,
+    origin_lat: float,
+    origin_lon: float,
+    data: dict,
+    routing: Optional[dict],
+    travel_error: Optional[str],
+) -> Optional[dict]:
+    """Add distance_km to every place and, when routing was requested, the
+    travel fields. Returns the top-level `travel` block (None without routing).
+
+    Must run before anything reorders `places`: routingSummaries is parallel
+    to the places list by index.
+    """
+    summaries = (data.get("routingSummaries") or []) if routing else []
+    for i, place in enumerate(places):
+        km = _haversine_km(origin_lat, origin_lon, place["latitude"], place["longitude"])
+        place["distance_km"] = round(km, 2) if km is not None else None
+        if routing is not None:
+            place.update(_travel_info(summaries[i] if i < len(summaries) else None, km))
+    if routing is None:
+        return None
+    missing = sum(1 for p in places if p["travel_minutes"] is None)
+    return {
+        "mode": routing["travelMode"],
+        "traffic": routing.get("routingPreference"),
+        "available": missing < len(places),
+        "missing": missing,
+        "error": travel_error,
     }
 
 
@@ -98,17 +175,45 @@ class GoogleMapsClient:
     async def search_places(
         self,
         query: str,
-        max_results: int = 10
+        max_results: int = 10,
+        origin_latitude: Optional[float] = None,
+        origin_longitude: Optional[float] = None,
+        travel_times: bool = False,
+        travel_mode: str = "driving",
+        traffic: str = "aware",
     ) -> dict:
         """Search for places using Google Places API Text Search.
-        
+
         Args:
             query: Search query like "coffee in San Francisco"
             max_results: Number of results to return (1-20). Default 10.
-        
+            origin_latitude / origin_longitude: Optional, both or neither. The
+                  traveler's position: biases results to a 50 km circle around
+                  it (unless the query names a place) and adds distance_km
+                  (straight line) to each place. Google's order is kept.
+            travel_times: Needs an origin. Also adds travel_minutes, road_km
+                  and directions_url per place and a top-level `travel` block.
+            travel_mode: Only with travel_times. "driving" (default),
+                  "walking", "bicycling" or "two_wheeler".
+            traffic: Only with travel_times and driving/two_wheeler.
+                  "aware" (default), "optimal" or "off".
+
         Returns:
-            Dictionary with query, total_results, and places list.
+            Dictionary with query, total_results, and places list. With an
+            origin, also `origin`; with travel_times, also `travel`.
         """
+        if (origin_latitude is None) != (origin_longitude is None):
+            raise ValueError("Pass both origin_latitude and origin_longitude, or neither.")
+        has_origin = origin_latitude is not None
+        if travel_times and not has_origin:
+            raise ValueError(
+                "travel_times=True needs origin_latitude and origin_longitude."
+            )
+        routing = (
+            _routing_parameters(origin_latitude, origin_longitude, travel_mode, traffic)
+            if travel_times else None
+        )
+
         # API max is 20 per request
         max_results = min(max_results, 20)
         
@@ -130,31 +235,23 @@ class GoogleMapsClient:
             "places.location",
         ]
         
-        headers = {
-            "Content-Type": "application/json",
-            "X-Goog-Api-Key": self.api_key,
-            "X-Goog-FieldMask": ",".join(field_mask),
-        }
-        
         body = {
             "textQuery": query,
             "maxResultCount": max_results,
             "languageCode": "en",
         }
-        
-        try:
-            response = await self.client.post(
-                self.base_url,
-                headers=headers,
-                json=body
-            )
-            response.raise_for_status()
-            data = response.json()
-        except httpx.HTTPStatusError as e:
-            raise Exception(f"Google Maps API error: {e.response.status_code} - {e.response.text}")
-        except httpx.RequestError as e:
-            raise Exception(f"Request failed: {str(e)}")
-        
+        if has_origin:
+            body["locationBias"] = {
+                "circle": {
+                    "center": {"latitude": origin_latitude, "longitude": origin_longitude},
+                    "radius": ORIGIN_BIAS_RADIUS_M,
+                }
+            }
+
+        data, travel_error = await self._post_with_routing(
+            self.base_url, field_mask, body, routing
+        )
+
         # Transform to clean format
         places = []
         for place_data in data.get("places", []):
@@ -185,12 +282,21 @@ class GoogleMapsClient:
                 "opening_hours": place_data.get("regularOpeningHours", {}).get("weekdayDescriptions"),
             }
             places.append(place)
-        
-        return {
+
+        result = {
             "query": query,
             "total_results": len(places),
             "places": places,
         }
+        if not has_origin:
+            return result
+        travel = _attach_travel(
+            places, origin_latitude, origin_longitude, data, routing, travel_error
+        )
+        result["origin"] = {"latitude": origin_latitude, "longitude": origin_longitude}
+        if travel is not None:
+            result["travel"] = travel
+        return result
     
     async def get_place_details(self, place_id: str) -> dict:
         """Get detailed information about a specific place.
@@ -309,6 +415,7 @@ class GoogleMapsClient:
         rank: str = "popularity",
         travel_mode: str = "driving",
         traffic: str = "aware",
+        travel_times: bool = False,
     ) -> dict:
         """Search for places near specific coordinates.
 
@@ -321,15 +428,18 @@ class GoogleMapsClient:
             rank: Result order. "popularity" (default, Google's ranking),
                   "distance" (nearest first), or "travel_time" (nearest places,
                   with travel time from the center, fastest first).
-            travel_mode: Only with rank="travel_time". "driving" (default),
-                  "walking", "bicycling" or "two_wheeler".
-            traffic: Only with rank="travel_time" and driving/two_wheeler.
+            travel_mode: Only when travel times are requested. "driving"
+                  (default), "walking", "bicycling" or "two_wheeler".
+            traffic: Only when travel times are requested, driving/two_wheeler.
                   "aware" (default), "optimal" or "off".
+            travel_times: Add travel times from the center while keeping the
+                  `rank` order. Implied by rank="travel_time".
 
         Returns:
-            Dictionary with query info and places list. With rank="travel_time",
-            also `sorted_by` and `travel`, and per place `travel_minutes`,
-            `road_km`, `directions_url` and `distance_km`.
+            Dictionary with query info and places list. Every place has
+            `distance_km` (straight line from the center). With travel times,
+            also `travel` and per place `travel_minutes`, `road_km` and
+            `directions_url`; rank="travel_time" also adds `sorted_by`.
         """
         if rank not in RANK_PREFERENCES:
             raise ValueError(
@@ -337,33 +447,10 @@ class GoogleMapsClient:
                 f"{', '.join(RANK_PREFERENCES)}."
             )
 
-        # travel_mode / traffic are ignored unless rank="travel_time".
+        # travel_mode / traffic are ignored unless travel times are requested.
         routing = None
-        if rank == "travel_time":
-            if travel_mode == "transit":
-                raise ValueError(
-                    "travel_mode='transit' is not supported: Google Places "
-                    "routing summaries have no transit mode. Use "
-                    f"{', '.join(TRAVEL_MODES)}, or get_directions for transit."
-                )
-            if travel_mode not in TRAVEL_MODES:
-                raise ValueError(
-                    f"Invalid travel_mode: {travel_mode!r}. Expected one of: "
-                    f"{', '.join(TRAVEL_MODES)}."
-                )
-            if traffic not in TRAFFIC:
-                raise ValueError(
-                    f"Invalid traffic: {traffic!r}. Expected one of: "
-                    f"{', '.join(TRAFFIC)}."
-                )
-            mode = TRAVEL_MODES[travel_mode]
-            routing = {
-                "origin": {"latitude": latitude, "longitude": longitude},
-                "travelMode": mode,
-            }
-            # Google rejects routingPreference for WALK / BICYCLE.
-            if mode in TRAFFIC_MODES:
-                routing["routingPreference"] = TRAFFIC[traffic]
+        if travel_times or rank == "travel_time":
+            routing = _routing_parameters(latitude, longitude, travel_mode, traffic)
 
         url = "https://places.googleapis.com/v1/places:searchNearby"
         max_results = min(max_results, 20)
@@ -407,29 +494,7 @@ class GoogleMapsClient:
         if rank_preference:
             body["rankPreference"] = rank_preference
 
-        travel_error = None
-        try:
-            if routing is None:
-                data = await self._post_nearby(url, field_mask, body)
-            else:
-                # routingSummaries is a top-level response field, not places.*
-                routed_body = {**body, "routingParameters": routing}
-                try:
-                    data = await self._post_nearby(
-                        url, field_mask + ["routingSummaries"], routed_body
-                    )
-                except httpx.HTTPStatusError as e:
-                    if e.response.status_code != 400:
-                        raise
-                    # Google rejected the routing request (e.g. TWO_WHEELER
-                    # outside supported countries). Retry once without
-                    # routing; results are then sorted by straight-line distance.
-                    travel_error = f"{e.response.status_code} - {e.response.text}"
-                    data = await self._post_nearby(url, field_mask, body)
-        except httpx.HTTPStatusError as e:
-            raise Exception(f"Google Maps API error: {e.response.status_code} - {e.response.text}")
-        except httpx.RequestError as e:
-            raise Exception(f"Request failed: {str(e)}")
+        data, travel_error = await self._post_with_routing(url, field_mask, body, routing)
 
         places = []
         for place_data in data.get("places", []):
@@ -452,6 +517,9 @@ class GoogleMapsClient:
             }
             places.append(place)
 
+        # Pairs routingSummaries with places by index: before any re-sort.
+        travel = _attach_travel(places, latitude, longitude, data, routing, travel_error)
+
         result = {
             "center": {"latitude": latitude, "longitude": longitude},
             "radius_meters": radius_meters,
@@ -459,46 +527,62 @@ class GoogleMapsClient:
             "total_results": len(places),
             "places": places,
         }
-        if routing is None:
-            return result
 
-        # routingSummaries is parallel to places (same index = same place):
-        # pair them before anything reorders the list.
-        summaries = data.get("routingSummaries") or []
-        for i, place in enumerate(places):
-            place.update(_travel_info(summaries[i] if i < len(summaries) else None))
-            km = _haversine_km(latitude, longitude, place["latitude"], place["longitude"])
-            place["distance_km"] = round(km, 2) if km is not None else None
+        if rank == "travel_time":
+            def by_distance(p):
+                return p["distance_km"] if p["distance_km"] is not None else math.inf
 
-        def by_distance(p):
-            return p["distance_km"] if p["distance_km"] is not None else math.inf
+            if travel["available"]:
+                # Fastest first; places without a travel time go last, nearest first.
+                places.sort(key=lambda p: (
+                    p["travel_minutes"] is None,
+                    p["travel_minutes"] if p["travel_minutes"] is not None else by_distance(p),
+                ))
+            else:
+                places.sort(key=by_distance)
+            result["sorted_by"] = "travel_time" if travel["available"] else "distance"
 
-        missing = sum(1 for p in places if p["travel_minutes"] is None)
-        available = missing < len(places)
-        if available:
-            # Fastest first; places without a travel time go last, nearest first.
-            places.sort(key=lambda p: (
-                p["travel_minutes"] is None,
-                p["travel_minutes"] if p["travel_minutes"] is not None else by_distance(p),
-            ))
-        else:
-            places.sort(key=by_distance)
-
-        result["sorted_by"] = "travel_time" if available else "distance"
-        result["travel"] = {
-            "mode": routing["travelMode"],
-            "traffic": routing.get("routingPreference"),
-            "available": available,
-            "missing": missing,
-            "error": travel_error,
-        }
+        if travel is not None:
+            result["travel"] = travel
         return result
 
-    async def _post_nearby(self, url: str, field_mask: list, body: dict) -> dict:
-        """POST a Nearby Search request and return the JSON response.
+    async def _post_with_routing(
+        self, url: str, field_mask: list, body: dict, routing: Optional[dict]
+    ) -> tuple:
+        """POST a Places search, optionally with routing summaries.
 
-        Lets httpx.HTTPStatusError propagate so the caller can inspect the
-        status code (search_nearby retries a rejected routing request).
+        Returns (data, travel_error). With `routing`, adds routingParameters
+        and the top-level routingSummaries field mask entry; if Google rejects
+        that with HTTP 400, retries once without routing and returns Google's
+        error text as travel_error. Other failures raise the usual Exception.
+        """
+        travel_error = None
+        try:
+            if routing is None:
+                return await self._post_json(url, field_mask, body), None
+            try:
+                # routingSummaries is a top-level response field, not places.*
+                data = await self._post_json(
+                    url, field_mask + ["routingSummaries"],
+                    {**body, "routingParameters": routing},
+                )
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 400:
+                    raise
+                # Google rejected the routing request: retry once without it.
+                travel_error = f"{e.response.status_code} - {e.response.text}"
+                data = await self._post_json(url, field_mask, body)
+        except httpx.HTTPStatusError as e:
+            raise Exception(f"Google Maps API error: {e.response.status_code} - {e.response.text}")
+        except httpx.RequestError as e:
+            raise Exception(f"Request failed: {str(e)}")
+        return data, travel_error
+
+    async def _post_json(self, url: str, field_mask: list, body: dict) -> dict:
+        """POST a Places API (New) request and return the JSON response.
+
+        Lets httpx.HTTPStatusError propagate so _post_with_routing can inspect
+        the status code.
         """
         headers = {
             "Content-Type": "application/json",

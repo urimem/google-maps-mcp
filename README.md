@@ -119,7 +119,11 @@ Text search for places by natural-language query. Returns businesses, landmarks,
 - "24-hour pharmacies in Brooklyn"
 - "pet-friendly cafes near Golden Gate Park"
 
+**Parameters:** `query`, `max_results`, and optionally `origin_latitude` + `origin_longitude` (both or neither), `travel_times`, `travel_mode`, `traffic`.
+
 **Returns:** `query`, `total_results`, `places[]` with `name`, `address`, `phone`, `website`, `google_maps_url`, `rating`, `reviews_count`, `price_level`, `types`, `latitude`, `longitude`, `is_open_now`, `opening_hours`, `business_status`.
+
+**With an origin** (the user's position), results are biased to a 50 km circle around it (`locationBias`; Google ignores the bias when the query names a place, e.g. "pharmacy in Lyon"), each place gets `distance_km` (straight line from the origin), and the response adds `origin`. Google's relevance order is kept. Add `travel_times=True` to also get [travel times](#travel-times) — same fields, options and fallbacks as `search_nearby`.
 
 ### `get_place_details`
 
@@ -142,7 +146,7 @@ Find places within a radius of specific GPS coordinates. Use after `geocode` giv
 - "show me gas stations within 5 km of 37.7955, -122.3937"
 - "what's the closest pharmacy to 41.9028, 12.4964?"
 
-**Parameters:** `latitude`, `longitude`, `radius_meters` (max 50,000), `place_type` (optional — `restaurant`, `cafe`, `bar`, `hotel`, `gas_station`, `pharmacy`, `hospital`, etc.), `max_results`, `rank` (optional — see below).
+**Parameters:** `latitude`, `longitude`, `radius_meters` (max 50,000), `place_type` (optional — `restaurant`, `cafe`, `bar`, `hotel`, `gas_station`, `pharmacy`, `hospital`, etc.), `max_results`, `rank` (optional — see below), `travel_times` (optional — see [travel times](#travel-times)).
 
 **Ranking (`rank`):**
 
@@ -152,18 +156,27 @@ Find places within a radius of specific GPS coordinates. Use after `geocode` giv
 | `distance` | Nearest first (straight line). Use for "closest X" — with `popularity`, the nearest place can be missing from the at most 20 results |
 | `travel_time` | The nearest places, each with **live-traffic travel time and road distance** from the center, fastest first — all in the same Nearby Search call |
 
-`rank="travel_time"` also accepts `travel_mode` (`driving` default, `walking`, `bicycling`, `two_wheeler`; no `transit`) and `traffic` (`aware` default, `optimal`, `off`; driving and two-wheeler only). Both are ignored for other `rank` values. Under the hood it asks Google for the nearest places (`rankPreference: DISTANCE`) with [routing summaries](https://developers.google.com/maps/documentation/places/web-service/routing-summary), then re-sorts them by travel time.
+Under the hood `travel_time` asks Google for the nearest places (`rankPreference: DISTANCE`) with routing summaries, then re-sorts them by travel time. To keep `popularity` or `distance` order and still get travel times, pass `travel_times=True` instead — e.g. `rank="popularity", travel_times=True` finds the main hospitals, each with its travel time.
 
-**Returns:** `center`, `radius_meters`, `place_type`, `total_results`, `places[]` with the same fields as `search_places`.
+**Returns:** `center`, `radius_meters`, `place_type`, `total_results`, `places[]` with the same fields as `search_places` plus `distance_km` (straight line from the center), for every `rank`.
 
-With `rank="travel_time"`, each place also has `travel_minutes`, `road_km`, `directions_url` (Google Maps directions from the center) and `distance_km` (straight line), and the response adds:
+With `rank="travel_time"` the response also has `"sorted_by": "travel_time"`. Places without a travel time come last, nearest first. If no place has a travel time, places are sorted by `distance_km` and `sorted_by` is `"distance"`.
+
+#### Travel times
+
+`search_nearby(rank="travel_time")`, `search_nearby(travel_times=True)` and `search_places(origin_latitude=…, origin_longitude=…, travel_times=True)` add Google's [routing summaries](https://developers.google.com/maps/documentation/places/web-service/routing-summary) — computed in the same search call. Options: `travel_mode` (`driving` default, `walking`, `bicycling`, `two_wheeler`; no `transit`) and `traffic` (`aware` default, `optimal`, `off`; driving and two-wheeler only). Both are ignored when travel times aren't requested.
+
+Each place gets `travel_minutes`, `road_km` and `directions_url` (Google Maps directions from the center/origin) — `null` when Google has no route for it — and the response adds:
 
 ```json
-"sorted_by": "travel_time",
 "travel": {"mode": "DRIVE", "traffic": "TRAFFIC_AWARE", "available": true, "missing": 0, "error": null}
 ```
 
-Places without a travel time come last, nearest first. If Google returns no travel times at all — or rejects the routing request with HTTP 400, in which case the search is retried once without routing — places are sorted by `distance_km`, `sorted_by` is `"distance"`, `travel.available` is `false` and `travel.error` holds Google's error text.
+`missing` counts places without a travel time. If Google rejects the routing request with HTTP 400, the search is retried once without routing: every travel field is `null`, `travel.available` is `false` and `travel.error` holds Google's error text.
+
+A zero-length route (`"0s"`) to a place more than 50 m away (straight line) is reported as `null`, not 0 minutes: Google snaps both ends to the same road point when the place isn't reachable in that mode (e.g. driving in car-free Zermatt).
+
+**Cost:** requesting routing summaries bills the search at the *Enterprise + Atmosphere* SKU of Nearby/Text Search ([Nearby Search fields](https://developers.google.com/maps/documentation/places/web-service/nearby-search), [pricing](https://developers.google.com/maps/billing-and-pricing/pricing)). `distance_km` is computed locally and costs nothing.
 
 ### `get_directions`
 
@@ -334,7 +347,7 @@ uv run python run.py
 ## Roadmap
 
 - **Places API v2 fields** — exploiting newer review/media fields as Google rolls them out
-- ~~**Traffic-aware ETA tool**~~ — shipped as `search_nearby(rank="travel_time")`: live-traffic travel time to each nearby place
+- ~~**Traffic-aware ETA tool**~~ — shipped as `search_nearby(rank="travel_time")` / `travel_times=True` and `search_places(..., travel_times=True)`: live-traffic travel time to each place
 - **Place photos** — tool to fetch `PlacePhoto` URLs for UI rendering
 - **Static maps rendering** — optional tool to return a static map image for a place or route
 - **Autocomplete suggestions** — for building typeahead UX on top of the MCP server
